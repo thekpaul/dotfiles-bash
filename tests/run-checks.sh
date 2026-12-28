@@ -412,9 +412,11 @@ sysexits_check() {
 }
 check "sysexits (constants correct and readonly)" sysexits_check
 
-# ── 22. TMPDIR quota policy: skip tmpfs without quota option; -i on disk ─────
+# ── 22. TMPDIR quota policy: tmpfs by mount option; -i on disk ───────────────
 # A fake `quota` records its argv;
 # the binder carries only bash and grep, so the fake is the one found.
+# TMPDIR_MOUNTS points at a fixture mount table, so the tmpfs cases do
+# not depend on how the host mounted /dev/shm (systemd >= 258 adds usrquota).
 # Helpers run in test mode (TMPDIR_NO_AUTORUN=1), so
 # no real selection or directory creation happens.
 tmpdir_quota_policy_check() {
@@ -427,22 +429,36 @@ printf '%s\n' "$@" > "${FAKE_QUOTA_LOG:?}"
 exit 1
 FAKE_QUOTA
     chmod +x "$binder/quota" || return 1
+    printf 'tmpfs /dev/shm tmpfs rw,nosuid,nodev,inode64 0 0\n' \
+        > "$binder/mounts.plain" || return 1
+    printf 'tmpfs /dev/shm tmpfs rw,nosuid,nodev,usrquota,inode64 0 0\n' \
+        > "$binder/mounts.quota" || return 1
 
     # (a) tmpfs without a quota mount option: quota must not be invoked at all
-    FAKE_QUOTA_LOG="$binder/argv" PATH="$binder" TMPDIR_NO_AUTORUN=1 bash -c '
+    FAKE_QUOTA_LOG="$binder/argv" PATH="$binder" TMPDIR_NO_AUTORUN=1 \
+    TMPDIR_MOUNTS="$binder/mounts.plain" bash -c '
         source '"$REPO_ROOT"'/conf.d/05_tmpdir.bash
         _check_quota_avail_mb /dev/shm tmpfs
         [[ ! -e "$FAKE_QUOTA_LOG" ]]
     ' >/dev/null 2>&1 || return 1
 
-    # (b) on-disk filesystem: quota runs with -i (--no-autofs) and the mountpoint
+    # (b) tmpfs mounted with usrquota: quota runs with -i and the mountpoint
+    FAKE_QUOTA_LOG="$binder/argv" PATH="$binder" TMPDIR_NO_AUTORUN=1 \
+    TMPDIR_MOUNTS="$binder/mounts.quota" bash -c '
+        source '"$REPO_ROOT"'/conf.d/05_tmpdir.bash
+        _check_quota_avail_mb /dev/shm tmpfs
+        grep -qx -- -i "$FAKE_QUOTA_LOG" && grep -qx -- /dev/shm "$FAKE_QUOTA_LOG"
+    ' >/dev/null 2>&1 || return 1
+    rm -f "$binder/argv"
+
+    # (c) on-disk filesystem: quota runs with -i (--no-autofs) and the mountpoint
     FAKE_QUOTA_LOG="$binder/argv" PATH="$binder" TMPDIR_NO_AUTORUN=1 bash -c '
         source '"$REPO_ROOT"'/conf.d/05_tmpdir.bash
         _check_quota_avail_mb /var/tmp ext4
         grep -qx -- -i "$FAKE_QUOTA_LOG" && grep -qx -- /var/tmp "$FAKE_QUOTA_LOG"
     ' >/dev/null 2>&1
 }
-check "tmpdir quota policy (skip tmpfs w/o quota; -i on disk)" tmpdir_quota_policy_check
+check "tmpdir quota policy (tmpfs by mount option; -i on disk)" tmpdir_quota_policy_check
 
 # ── 23. TMPDIR probe bound: a hung probe returns 124 within the timeout ──────
 # Degrades (returns success without asserting) when timeout(1) is absent,

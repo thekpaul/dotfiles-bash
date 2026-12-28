@@ -216,9 +216,12 @@ against `main`:
 - **ShellCheck** — static analysis over `main.bash`, `conf.d/*.bash`, and
   `functions/*.bash` on a single `ubuntu-latest` runner
   (configuration in `.shellcheckrc`).
-- **Sourceability matrix** — the check suite run against three
-  OS-shipped Bash versions: `ubuntu-24.04` (bash 5.2, native),
+- **Sourceability matrix** — the check suite run against
+  four OS-shipped Bash versions:
+  `ubuntu-24.04` (bash 5.2, native), `ubuntu-26.04` (bash 5.3, native),
   `redhat/ubi8` (bash 4.4, container), and `centos:7` (bash 4.2, container).
+  The native legs name their release rather than `ubuntu-latest`, which
+  moves from one release to the next.
   Each container leg checks out the repository on the host first, since
   node24 actions cannot run under CentOS 7's glibc, then
   runs the suite inside the container via a bind mount.
