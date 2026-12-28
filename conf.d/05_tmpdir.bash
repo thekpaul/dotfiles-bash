@@ -162,6 +162,44 @@ TMPDIR_GENERAL_TMPFS="/dev/shm /tmp /var/tmp /run /run/user/*"
 # remove the /run/user/* glob from this list.
 TMPDIR_BLACKLIST="/sys/* /proc/* /run/lock /run/user/*"
 
+# Users a quota-less tmpfs is notionally shared between (the cap divisor).
+#   auto  live count of logged-in regular users, clamped to 1..TMPDIR_SHARE_MAX
+#   <N>   fixed divisor, e.g. TMPDIR_SHARE=10 on a host you know is shared
+# An inherited environment value wins, as with TMPDIR_PROBE_TIMEOUT.
+: "${TMPDIR_SHARE:=auto}"
+TMPDIR_SHARE_MAX=10
+: "${TMPDIR_RUNUSER_ROOT:=/run/user}"    # overridable for tests
+
+# _tmpfs_share_divisor
+# Emits the divisor for the tmpfs courtesy cap.
+# Counts logind runtime directories (/run/user/<uid>, one per user with
+# at least one session or with lingering enabled) for regular UIDs (>= 1000).
+# Pure Bash: no fork, no root, no D-Bus, and
+# nothing outside a local tmpfs is touched, so it cannot hang on a dead mount.
+# When nothing can be counted (no logind, or a session without pam_systemd),
+# assume a shared host and emit the maximum.
+_tmpfs_share_divisor() {
+    if [[ "$TMPDIR_SHARE" =~ ^[1-9][0-9]*$ ]]; then
+        echo "$TMPDIR_SHARE"
+        return 0
+    fi
+
+    local n=0 d uid
+    for d in "$TMPDIR_RUNUSER_ROOT"/[0-9]*/; do
+        [[ -d "$d" ]] || continue
+        uid="${d%/}"
+        uid="${uid##*/}"
+        [[ "$uid" =~ ^[0-9]+$ ]] || continue
+        (( 10#$uid >= 1000 )) || continue
+        n=$(( n + 1 ))
+    done
+
+    if   (( n < 1 ));                then echo "$TMPDIR_SHARE_MAX"
+    elif (( n > TMPDIR_SHARE_MAX )); then echo "$TMPDIR_SHARE_MAX"
+    else                                  echo "$n"
+    fi
+}
+
 # ── Internal helpers ─────────────────────────────────────────────────────────
 
 # _tmpdir_probe COMMAND [ARG...]
@@ -265,7 +303,7 @@ _effective_avail_mb() {
     if [[ -n "$quota_mb" ]]; then
         (( quota_mb < fs_avail )) && echo "$quota_mb" || echo "$fs_avail"
     elif [[ "$fstype" == "tmpfs" ]]; then
-        local courtesy_cap=$(( total_mb / 10 ))
+        local courtesy_cap=$(( total_mb / $(_tmpfs_share_divisor) ))
         (( fs_avail < courtesy_cap )) && echo "$fs_avail" || echo "$courtesy_cap"
     else
         echo "$fs_avail"
@@ -517,9 +555,10 @@ if [[ -z "${TMPDIR_NO_AUTORUN:-}" ]]; then
     unset -f _pick_tmpdir _validate_existing_tmpdir _effective_avail_mb \
         _check_quota_avail_mb _secure_mkdir _apply_selinux_label \
         _classify_tmpfs _is_tmpfs_blacklisted _selinux_active \
-        _mac_system _tmpfs_has_quota _tmpdir_probe
+        _mac_system _tmpfs_has_quota _tmpdir_probe _tmpfs_share_divisor
     unset TMPDIR_MIN_MB TMPDIR_PROBE_TIMEOUT TMPDIR_SELINUX_TYPE \
-        TMPDIR_GENERAL_TMPFS TMPDIR_BLACKLIST
+        TMPDIR_GENERAL_TMPFS TMPDIR_BLACKLIST \
+        TMPDIR_SHARE TMPDIR_SHARE_MAX TMPDIR_RUNUSER_ROOT
 fi
 
 # ── Direct execution: emit the selected TMPDIR as a basic diagnostic ─────────
