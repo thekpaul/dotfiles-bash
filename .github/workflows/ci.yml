@@ -18,14 +18,17 @@ jobs:
 
   compat:
     name: Sourceability (${{ matrix.name }})
-    runs-on: ubuntu-latest   # RHEL8/CentOS7 run as containers here — no extra cost
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false       # report every environment, not just the first to fail
       matrix:
+        # Native entries pin their release: ubuntu-latest moves between them.
+        # RHEL8/CentOS7 run as containers on any runner — no extra cost.
         include:
-          - { name: ubuntu-24.04, image: "" }                        # native host
-          - { name: rhel8,        image: "redhat/ubi8" }             # el8 parity
-          - { name: centos7,      image: "quay.io/centos/centos:7" } # bash 4.2
+          - { name: ubuntu-24.04, os: ubuntu-24.04,  image: "" }
+          - { name: ubuntu-26.04, os: ubuntu-26.04,  image: "" }
+          - { name: rhel8,        os: ubuntu-latest, image: "redhat/ubi8" }             # el8 parity
+          - { name: centos7,      os: ubuntu-latest, image: "quay.io/centos/centos:7" } # bash 4.2
     steps:
       - uses: actions/checkout@v7   # on host; node24 needs glibc absent from CentOS 7
       - name: Run checks
