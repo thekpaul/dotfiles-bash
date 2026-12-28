@@ -12,11 +12,15 @@
 #            Drop anything matching TMPDIR_BLACKLIST, then
 #            rank the remainder by tier (highest first):
 #              A: site-specific scratch —
-#                 any writable tmpfs not in TMPDIR_GENERAL_TMPFS;
+#                 any writable tmpfs in neither list below;
 #              B: general-purpose tmpfs matching TMPDIR_GENERAL_TMPFS
-#                 (typically /dev/shm).
+#                 (typically /tmp);
+#              C: reserved tmpfs matching TMPDIR_RESERVED_TMPFS
+#                 (typically /dev/shm), used only when A and B are empty.
 #            Within the highest tier that has a candidate, pick the one with
 #            the most effective space.
+#            Tier always outranks size: a small tier-B mount that
+#            clears TMPDIR_MIN_MB wins over a larger tier-C one.
 #   Phase 2: Create a persistent sticky public subdir on the winning mount.
 #   Phase 3: Fall back to /var/tmp then /tmp on disk with the same permissions.
 #   Phase 4: Last-resort /tmp/<user>-tmp guaranteed to emit a usable path.
@@ -136,12 +140,22 @@ TMPDIR_MIN_MB=1024
 #   Alternative:  "tmp_t"       (often blocked for non-root chcon)
 TMPDIR_SELINUX_TYPE=""
 
-# tmpfs mount points considered "general-purpose" —
-# system-shared spaces not dedicated to scratchpad usage.
-# Phase 1 prefers any writable tmpfs OUTSIDE this list
+# tmpfs mount points considered "general-purpose" — system-shared spaces
+# meant for temporary files but not dedicated to scratchpad usage.
+# Phase 1 prefers any writable tmpfs OUTSIDE this list and the reserved list
 # (site-specific /scratch, /tmp_local, etc.) if existing with enough space.
 # Bash glob syntax; space-separated.
-TMPDIR_GENERAL_TMPFS="/dev/shm /tmp /var/tmp /run /run/user/*"
+TMPDIR_GENERAL_TMPFS="/tmp /var/tmp"
+
+# tmpfs mount points reserved for system-wide purposes other than
+# temporary files: POSIX shared memory (/dev/shm) and runtime state (/run).
+# Phase 1 ranks these below every other tmpfs, so one is used only when
+# no site-specific or general-purpose tmpfs qualifies;
+# it still outranks the on-disk fallback of Phase 3.
+# Checked before TMPDIR_GENERAL_TMPFS, so a match here always wins.
+# To never use them at all, move the patterns to TMPDIR_BLACKLIST instead.
+# Bash glob syntax; space-separated.
+TMPDIR_RESERVED_TMPFS="/dev/* /run /run/*"
 
 # Mount points that should never be used as TMPDIR,
 # regardless of writability, capacity, or tier classification.
@@ -446,15 +460,25 @@ _is_tmpfs_blacklisted() {
 
 # _classify_tmpfs MOUNTPOINT
 # Outputs the priority tier of a tmpfs mountpoint:
-#   A: site-specific scratch — writable tmpfs not in TMPDIR_GENERAL_TMPFS.
+#   A: site-specific scratch — writable tmpfs in neither list.
 #   B: general-purpose tmpfs — matches a TMPDIR_GENERAL_TMPFS pattern
-#      (typically /dev/shm).
-# TMPDIR_GENERAL_TMPFS is split the same way as TMPDIR_BLACKLIST to
+#      (typically /tmp).
+#   C: reserved tmpfs — matches a TMPDIR_RESERVED_TMPFS pattern
+#      (typically /dev/shm); tested first, so it wins over a tier-B match.
+# Both lists are split the same way as TMPDIR_BLACKLIST to
 # suppress pathname expansion.
 _classify_tmpfs() {
     local mountpoint="$1"
     local -a patterns
     local pat
+    read -r -a patterns <<< "$TMPDIR_RESERVED_TMPFS"
+    for pat in "${patterns[@]}"; do
+        # shellcheck disable=SC2053
+        if [[ "$mountpoint" == $pat ]]; then
+            echo "C"
+            return 0
+        fi
+    done
     read -r -a patterns <<< "$TMPDIR_GENERAL_TMPFS"
     for pat in "${patterns[@]}"; do
         # shellcheck disable=SC2053
@@ -472,6 +496,7 @@ _pick_tmpdir() {
     local best=""
     local best_a="" best_a_mb=0
     local best_b="" best_b_mb=0
+    local best_c="" best_c_mb=0
     local mountpoint effective_mb tier _unused
     local user_slug="${USER:-$(id -un)}-tmp"
     local candidate dir fb_avail fallback
@@ -501,13 +526,20 @@ _pick_tmpdir() {
                         best_b_mb="$effective_mb"
                     fi
                     ;;
+                C)
+                    if (( effective_mb > best_c_mb )); then
+                        best_c="$mountpoint"
+                        best_c_mb="$effective_mb"
+                    fi
+                    ;;
             esac
         done < <(_tmpdir_probe df --output=avail,target -m -t tmpfs 2>/dev/null \
                  | tail -n +2)
 
-        # Prefer A → B; within the chosen tier, the largest already won.
+        # Prefer A → B → C; within the chosen tier, the largest already won.
         if   [[ -n "$best_a" ]]; then best="$best_a"
         elif [[ -n "$best_b" ]]; then best="$best_b"
+        elif [[ -n "$best_c" ]]; then best="$best_c"
         fi
     fi
 
@@ -557,7 +589,7 @@ if [[ -z "${TMPDIR_NO_AUTORUN:-}" ]]; then
         _classify_tmpfs _is_tmpfs_blacklisted _selinux_active \
         _mac_system _tmpfs_has_quota _tmpdir_probe _tmpfs_share_divisor
     unset TMPDIR_MIN_MB TMPDIR_PROBE_TIMEOUT TMPDIR_SELINUX_TYPE \
-        TMPDIR_GENERAL_TMPFS TMPDIR_BLACKLIST \
+        TMPDIR_GENERAL_TMPFS TMPDIR_RESERVED_TMPFS TMPDIR_BLACKLIST \
         TMPDIR_SHARE TMPDIR_SHARE_MAX TMPDIR_RUNUSER_ROOT
 fi
 
