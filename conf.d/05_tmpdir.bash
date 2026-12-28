@@ -184,6 +184,11 @@ TMPDIR_BLACKLIST="/sys/* /proc/* /run/lock /run/user/*"
 TMPDIR_SHARE_MAX=10
 : "${TMPDIR_RUNUSER_ROOT:=/run/user}"    # overridable for tests
 
+# Mount table consulted for tmpfs quota options, in /proc/mounts format.
+# An inherited environment value wins, so tests can supply a fixture
+# instead of depending on how the host mounted its tmpfs.
+: "${TMPDIR_MOUNTS:=/proc/mounts}"
+
 # _tmpfs_share_divisor
 # Emits the divisor for the tmpfs courtesy cap.
 # Counts logind runtime directories (/run/user/<uid>, one per user with
@@ -234,18 +239,19 @@ _tmpdir_probe() {
 # _tmpfs_has_quota MOUNTPOINT
 # Returns 0 when the tmpfs at MOUNTPOINT was mounted with a quota option
 # (usrquota / grpquota, Linux >= 6.6), 1 otherwise.
-# Pure Bash over /proc/mounts to view mount options without touching any mount.
+# Pure Bash over TMPDIR_MOUNTS (/proc/mounts) to
+# view mount options without touching any mount.
 # The last matching entry wins, so an over-mount is read correctly.
 _tmpfs_has_quota() {
     local mountpoint="$1" _dev mnt _type opts _rest has=1
-    [[ -r /proc/mounts ]] || return 1
+    [[ -r "$TMPDIR_MOUNTS" ]] || return 1
     while read -r _dev mnt _type opts _rest; do
         [[ "$mnt" == "$mountpoint" ]] || continue
         case ",${opts}," in
             *,usrquota,*|*,grpquota,*|*,quota,*|*,usrquota=*|*,grpquota=*) has=0 ;;
             *) has=1 ;;
         esac
-    done < /proc/mounts
+    done < "$TMPDIR_MOUNTS"
     return "$has"
 }
 
@@ -590,7 +596,7 @@ if [[ -z "${TMPDIR_NO_AUTORUN:-}" ]]; then
         _mac_system _tmpfs_has_quota _tmpdir_probe _tmpfs_share_divisor
     unset TMPDIR_MIN_MB TMPDIR_PROBE_TIMEOUT TMPDIR_SELINUX_TYPE \
         TMPDIR_GENERAL_TMPFS TMPDIR_RESERVED_TMPFS TMPDIR_BLACKLIST \
-        TMPDIR_SHARE TMPDIR_SHARE_MAX TMPDIR_RUNUSER_ROOT
+        TMPDIR_SHARE TMPDIR_SHARE_MAX TMPDIR_RUNUSER_ROOT TMPDIR_MOUNTS
 fi
 
 # ── Direct execution: emit the selected TMPDIR as a basic diagnostic ─────────
